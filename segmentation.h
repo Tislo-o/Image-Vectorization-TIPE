@@ -144,7 +144,7 @@ typedef struct {
     Pixel last_discontinuity_px; //used for not incrementing over than 1 time nb_discontinuity for a given discontinuity px
 }pair_discontinuity;
 
-#define SIGMA 5     //range of a discontinuity px for computing f_A(u, v)
+#define SIGMA 2     //range of a discontinuity px for computing f_A(u, v)
 #define TAU_A 0.25f //A = (u,v) such as nb_discontinuity[u,v] > TAU_A*nb_shared_boundaries[u,v]
 #define FLOAT_MARGIN 0.00001f
 
@@ -194,9 +194,6 @@ void increment_nb_discontinuity(segmentation* s, Pixel px, Hash_table* discontin
             if (plus[k] != minus[p]) {
                 segment_pair sp = plus[k] < minus[p] ? (segment_pair){plus[k], minus[p]} : (segment_pair){minus[p], plus[k]};
                 //printf("sp.u: %d, sp.v: %d\n", sp.u, sp.v);
-                if (sp.u == 15 && sp.v == 20) {
-                    printf("Culprit: (%d, %d), d1: %d, d2: %d", px % WIDTH, px / WIDTH, d1, d2);
-                }
                 pair_discontinuity* disc = ht_get_val(discontinuities, &sp);
                 if (disc == NULL) {
                     pair_discontinuity initial = (pair_discontinuity) {.nb_discontinuity = 1, .last_discontinuity_px = px};

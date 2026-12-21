@@ -5,8 +5,8 @@ gcc -g -fsanitize=address main.c stb_image.o stb_image_write.o hash_table.o colo
 gcc -g -fsanitize=address main.c external/stb_image.c external/stb_image_write.c hash_table.c external/color_conversions.c -o main -lm
 
 
-release(avec optimisations): 
-gcc -DNDEBUG -O3 main.c stb_image.o stb_image_write.o -hash_table.o color_conversions.o -o main -lm
+release(avec options optimisation, entre 3 à 10 fois plus rapide): 
+gcc -DNDEBUG -O3 main.c stb_image.o stb_image_write.o hash_table.o color_conversions.o -o main -lm
 gcc -DNDEBUG -O3 main.c external/stb_image.c external/stb_image_write.c hash_table.c external/color_conversions.c -o main -lm
 
 
