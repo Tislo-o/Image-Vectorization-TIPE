@@ -8,14 +8,14 @@
 
 
 
-void merge_by_color_dif(segmentation* s, float merging_threshold) {
+void merge_by_color_dif(segmentation* s, float merging_threshold, vec* discontinuity_px) {
     int old_nb_segments = s->nb_segments;
     bool merging_occured = true;
 
     while (merging_occured) {
         merging_occured = false;
         for (int i = 0; i < old_nb_segments; ++i) {
-            if (s->px_of_segment[i] == NULL) continue; //si le segment i a été supprimé, on le saute
+            if (s->px_of_segment[i] == NULL) continue; //si la région i a été supprimé, on la saute
 
             float min_dist_squared = INFINITY;
             Pixel best_neighbour;
@@ -26,6 +26,14 @@ void merge_by_color_dif(segmentation* s, float merging_threshold) {
              //On ajoute le sommet en haut à gauche
             Vertex starting_vertex;
             PtoV_neighbour(starting_px, &starting_vertex, TOP_LEFT);
+
+            //On check le pixel du dessous
+            Pixel above;
+            if (VtoP_neighbour(starting_vertex, &above, TOP_RIGHT) && s->segID_of_px[above] != DISCONTINUITY_PX) {
+                u32 above_segID = s->segID_of_px[above];
+                min_dist_squared = color_dif_magnitude_squared(color_dif_between(seg_color, s->color_of_segment[above_segID]));
+                best_neighbour = above_segID;
+            }
 
             Straight_Dir d_mov = RIGHT; //direction dans le sens du déplacement
             Straight_Dir d_cen = BOTTOM; //direction vers le centre de la forme
@@ -90,10 +98,24 @@ void merge_by_color_dif(segmentation* s, float merging_threshold) {
                 free_vec(s->px_of_segment[segmax]);
                 s->px_of_segment[segmax] = NULL;
                 --s->nb_segments;
-            }
+            } 
         }
-    }       
-    //--On comprime le tableau ie on ramène tous les identifiants des segments entre 0 et s->nb_segments-1
+    }    
+    //On vire les régions trop petites, les pixels deviennent des pixels de discontinuité
+    for (int i = 0; i < old_nb_segments; ++i) {
+        if (s->px_of_segment[i] == NULL) continue;      // already gone
+        if (s->px_of_segment[i]->count >= 10) continue; // big enough
+
+        for (int j = 0; j < s->px_of_segment[i]->count; ++j) {
+            Pixel px = *(Pixel*)vec_get_element(s->px_of_segment[i], j);
+            s->segID_of_px[px] = DISCONTINUITY_PX;
+            vec_add(discontinuity_px, &px);
+        }
+        free_vec(s->px_of_segment[i]);
+        s->px_of_segment[i] = NULL;
+        --s->nb_segments;
+    }   
+    //--On tasse le tableau ie on ramène tous les identifiants des segments entre 0 et s->nb_segments-1
     u32 to_write = 0; 
     u32 to_read = 0;
     while (to_write != s->nb_segments) { //invarient: pour tout i dans [0, to_write-1], s->px_of_segment[i] != NULL
@@ -109,7 +131,6 @@ void merge_by_color_dif(segmentation* s, float merging_threshold) {
     }
     s->px_of_segment = realloc(s->px_of_segment, sizeof(vec*) * s->nb_segments);
     s->color_of_segment = realloc(s->color_of_segment, sizeof(Color) * s->nb_segments);
-    //printf("Couleur: (%f, %f, %f)", s->color_of_segment[0].L, s->color_of_segment[0].a, s->color_of_segment[0].b);
 }
 
 
@@ -158,7 +179,7 @@ void register_boundary(segment_graph* G, Hash_table* shared_boundaries, segmenta
         float w = expf(-0.01f * color_dif_magnitude_squared(
                         color_dif_between(s->color_of_segment[u], s->color_of_segment[v])));
         if (w <= FLOAT_MARGIN){
-            printf("{%f, %f, %f}u: %d, {%f, %f, %f}v: %d, w == %f <= FLOAT_MARGIN\n",s->color_of_segment[u].a,s->color_of_segment[u].b,s->color_of_segment[u].L, u, s->color_of_segment[v].a,s->color_of_segment[v].b,s->color_of_segment[v].L, v, w);
+            printf("WARNING: {%f, %f, %f}u: %d, {%f, %f, %f}v: %d, w == %f <= FLOAT_MARGIN\n",s->color_of_segment[u].a,s->color_of_segment[u].b,s->color_of_segment[u].L, u, s->color_of_segment[v].a,s->color_of_segment[v].b,s->color_of_segment[v].L, v, w);
         }    
         arc a = (arc){.to = v, .w = w, .rev = G->adj[v]->count};
         vec_add(G->adj[u], &a);
@@ -171,38 +192,34 @@ void register_boundary(segment_graph* G, Hash_table* shared_boundaries, segmenta
     }
 }
 Straight_Dir opp(Straight_Dir d) { return d == ENUM_END ? ENUM_END : (d + 2) & 3; }
-int collect_segmentIDs(segmentation* s, Pixel px, Straight_Dir d1, Straight_Dir d2, u32 out[SIGMA]) {
-    int n = 0;
+int collect_segmentIDs(segmentation* s, Pixel px, Straight_Dir d1, Straight_Dir d2) {
     Pixel cur = px;
     for (int i = 0; i < SIGMA; ++i) {
         if (!PtoP_neighbour(cur, &cur, d1)) break;
         if (d2 != ENUM_END && !PtoP_neighbour(cur, &cur, d2)) break;
         u32 id = s->segID_of_px[cur];
-        if (id == DISCONTINUITY_PX) continue;
-        bool found = false;
-        for (int j = 0; j < n && !found; ++j) found = (out[j] == id);
-        if (!found) out[n++] = id;
+        if (id != DISCONTINUITY_PX) {
+            return id;
+        }
     }
-    return n;
+    return DISCONTINUITY_PX;
 }
 void increment_nb_discontinuity(segmentation* s, Pixel px, Hash_table* discontinuities, Straight_Dir d1, Straight_Dir d2) {
-    u32 plus[SIGMA], minus[SIGMA];
-    int np = collect_segmentIDs(s, px, d1, d2, plus);
-    int nm = collect_segmentIDs(s, px, opp(d1), opp(d2), minus);
-    for (int k = 0; k < np; ++k) {
-        for (int p = 0; p < nm; ++p) {
-            if (plus[k] != minus[p]) {
-                segment_pair sp = plus[k] < minus[p] ? (segment_pair){plus[k], minus[p]} : (segment_pair){minus[p], plus[k]};
-                //printf("sp.u: %d, sp.v: %d\n", sp.u, sp.v);
-                pair_discontinuity* disc = ht_get_val(discontinuities, &sp);
-                if (disc == NULL) {
-                    pair_discontinuity initial = (pair_discontinuity) {.nb_discontinuity = 1, .last_discontinuity_px = px};
-                    ht_add(discontinuities, &sp, &initial);
-                } else if (disc->last_discontinuity_px != px){
-                    disc->nb_discontinuity++;
-                    disc->last_discontinuity_px = px;
-                }
-            }
+    u32 plus = collect_segmentIDs(s, px, d1, d2);
+    u32 minus = collect_segmentIDs(s, px, opp(d1), opp(d2));
+    if (minus != DISCONTINUITY_PX && plus != DISCONTINUITY_PX && minus != plus) {
+        segment_pair sp = plus < minus ? (segment_pair){plus, minus} : (segment_pair){minus, plus};
+        if (sp.u == 58 && sp.v == 67) {
+            printf("Culprit, px:(%d, %d), d1:%d, d2: %d\n", px%WIDTH, px/WIDTH, d1, d2);
+        }
+        //printf("sp.u: %d, sp.v: %d\n", sp.u, sp.v);
+        pair_discontinuity* disc = ht_get_val(discontinuities, &sp);
+        if (disc == NULL) {
+            pair_discontinuity initial = (pair_discontinuity) {.nb_discontinuity = 1, .last_discontinuity_px = px};
+            ht_add(discontinuities, &sp, &initial);
+        } else if (disc->last_discontinuity_px != px){
+            disc->nb_discontinuity++;
+            disc->last_discontinuity_px = px;
         }
     }
 }
@@ -372,6 +389,11 @@ connected_components* get_connected_components(segment_graph* G, bool* was_stack
 //constructs the adjacency weighted graph r and the discontinuity relation between segments of S0
 //solves the min cut problem then return the connected components, forming S the final segmentation
 segmentation* final_segmentation(segmentation* S0, vec* discontinuity_px) {
+    for (int i = 0; i < S0->nb_segments; ++i) {
+        if (S0->px_of_segment[i]->count < 10) {
+            printf("Quelle est cette sorcellerie?\n");
+        }
+    }
     segment_graph* G = malloc(sizeof(segment_graph));
     G->adj = malloc(sizeof(vec*) * S0->nb_segments);
     G->size = S0->nb_segments;
@@ -413,17 +435,15 @@ segmentation* final_segmentation(segmentation* S0, vec* discontinuity_px) {
         do {
             pair_discontinuity* disc = (pair_discontinuity*)it->entry->val;
             int* nb_shared_boundaries = ht_get_val(shared_boundaries, it->entry->key);
-            if (nb_shared_boundaries == NULL || (float)disc->nb_discontinuity > TAU_A * ((float)*nb_shared_boundaries)) {
+            if (nb_shared_boundaries == NULL || ((float)disc->nb_discontinuity > TAU_A * ((float)*nb_shared_boundaries))) {
                 segment_pair* p = (segment_pair*)it->entry->key;
-                //printf("u: %d, v: %d\n", p->u, p->v);
-                if (p->u == 15 && p->v == 20) {
-                    printf("FOUND disc->nb_discontinuity: %d, ", disc->nb_discontinuity);
-                    if (nb_shared_boundaries == NULL) {
-                        printf("nb_shared_boundaries == NULL\n");
-                    } else {
-                        printf("nb_shared_boundaries: %d\n", nb_shared_boundaries);
-                    }
+                if (p->u == 58 && p->v == 67) {
+                    printf("(58, 67) nb discontinuity: %d\n", disc->nb_discontinuity);
                 }
+                // if (S0->px_of_segment[p->u]->count < 10 || S0->px_of_segment[p->v]->count < 10) {
+                //     continue;
+                // }
+               // printf("u: %d, v: %d\n", p->u, p->v);
                 discontinuity_relation[idx].pair = *p;
                 discontinuity_relation[idx].score = color_dif_magnitude_squared(color_dif_between(S0->color_of_segment[p->u], S0->color_of_segment[p->v]));
                 ++idx;
@@ -488,7 +508,6 @@ segmentation* final_segmentation(segmentation* S0, vec* discontinuity_px) {
             // printf("\n");
             // fflush(stdout);
         }
-        
     }   
     printf("Etape 5 (multi_cut) terminée.\n");
 
@@ -531,7 +550,11 @@ segmentation* final_segmentation(segmentation* S0, vec* discontinuity_px) {
     for (int i = 0; i < discontinuity_px->count; ++i) {
         S->segID_of_px[*(Pixel*)vec_get_element(discontinuity_px, i)] = DISCONTINUITY_PX;
     }
-
+    // for (int i = 0; i < S->nb_segments; ++i) {
+    //     if (S->px_of_segment[i]->count < 10) {
+    //         printf("Quelle est cette s(S)orcellerie?\n");
+    //     }
+    // }
     free_vec(cc->component);
     free(cc);
 

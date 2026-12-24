@@ -40,7 +40,7 @@ bitmap_img* get_bitmap_img_from_file(char* filename) {
 //      otherwise segID_of_px[x] = i, where i is unique for each x and if segID_of_px[x] = i > 0, there exists 
 //      y such as segID_of_px[y] = i-1
 //      s->nb_segments = max{segID_of_px[x]+1, x a pixel}
-//- modifies (and first allocates) *discontinuities in puts in it the discontinuity px
+//- modifies (and first allocates) *discontinuity_px in puts in it the discontinuity pixels
 void init_segmentation_set_discontinuities(float alpha, float lambda, bitmap_img* ms_result, segmentation* s, vec** discontinuity_px) {
     //construire la segmentation s, initialement constituée d'un segment pour chaque pixel
     gradient_field grad_of_result;
@@ -89,11 +89,9 @@ void visualize_segementation(segmentation* s, u8* px_buf) {
         } else {
             if (color_per_segment[id*3] == 255) { //means the segmentation wasn't assigned a color yet
                 //printf("NEW COLOR for id: %d i: %d|", id, i);
-             
                 color_per_segment[id*3] = rand() % 100;
-                color_per_segment[id*3+1] = rand() % 100;
-                color_per_segment[id*3+2] = rand() % 100;
-                
+                color_per_segment[id*3+1] = rand() % 200;
+                color_per_segment[id*3+2] = rand() % 200; 
             } 
             px_buf[i*3] = color_per_segment[id*3];
             px_buf[i*3+1] = color_per_segment[id*3+1];
@@ -103,56 +101,94 @@ void visualize_segementation(segmentation* s, u8* px_buf) {
     free(color_per_segment);
 }
 
-//for each discontinuity pixel, modify s->segID_of_px to the nearest region
-void put_discontinuity_pixels_in_segments(bitmap_img* img, segmentation* s, vec* discontinuities, linear_function** lf) {
+
+
+typedef struct { float err; Pixel px; u32 seg; } Cand;
+void heap_push(Cand* h, int* n, Cand c) {
+    int i = (*n)++;
+    while (i > 0) {
+        int p = (i - 1) / 2;
+        if (h[p].err <= c.err) break;
+        h[i] = h[p];
+        i = p;
+    }
+    h[i] = c;
+}
+Cand heap_pop(Cand* h, int* n) {
+    Cand top = h[0];
+    Cand last = h[--(*n)];
     int i = 0;
-    while(discontinuities->count > 0) {
+    while (true) {
+        int l = 2 * i + 1;
+        if (l >= *n) break;
+        int r = l + 1;
+        int m = (r < *n && h[r].err < h[l].err) ? r : l;
+        if (h[m].err >= last.err) break;
+        h[i] = h[m];
+        i = m;
+    }
+    if (*n > 0) h[i] = last;
+    return top;
+}
+
+// error of pixel px if it were painted with the gradient f
+float approx_err(bitmap_img* img, linear_function* f, Pixel px) {
+    float t = (px % WIDTH) * f->dx + (px / WIDTH) * f->dy;
+    gradient_stop* tab = (gradient_stop*)f->stops->data;
+    float target = (t - f->t_min) * 100.f / f->length;
+    Color appr;
+    if (target < 0.f) {
+        appr = tab[0].color;
+    } else if (target > 100.f) {
+        appr = tab[f->stops->count - 1].color;
+    } else {
+        int k = 0;
+        while (tab[k+1].offset < target) ++k;
+        float span = tab[k+1].offset - tab[k].offset;
+        float c = span > 0.f ? (target - tab[k].offset) / span : 0.f;
+        appr = (Color){.L = tab[k].color.L * (1.f - c) + tab[k+1].color.L * c,
+                       .a = tab[k].color.a * (1.f - c) + tab[k+1].color.a * c,
+                       .b = tab[k].color.b * (1.f - c) + tab[k+1].color.b * c};
+    }
+    float err = color_dif_magnitude_squared(color_dif_between(appr, img->px_colors[px]));
+    return err; 
+}
+
+//WARNING: doesn't update s->px_of_segment (not used afterward)
+//probably breaks the invariant that s->upper_px_of_segment[i] > s->upper_px_of_segment[j] <=> i > j
+//but doesn't matter because enclaved regions will still appear after their parents
+void put_discontinuity_pixels_in_segments(bitmap_img* img, segmentation* s, vec* discontinuities, linear_function** lf) {
+    Cand* heap = malloc(sizeof(Cand) * discontinuities->count * ENUM_END);
+    int n = 0; //heap size 
+
+    // initial candidates: every (discontinuity px, already-assigned neighbour) pair
+    for (int i = 0; i < discontinuities->count; ++i) {
         Pixel px = *(Pixel*)vec_get_element(discontinuities, i);
-        float best_err = INFINITY;
-        Pixel best_nei = NO_PX;
         for (int d = TOP; d < ENUM_END; ++d) {
             Pixel nei;
             if (PtoP_neighbour(px, &nei, d) && s->segID_of_px[nei] != DISCONTINUITY_PX) {
-                linear_function* f = lf[s->segID_of_px[nei]];
-                float t = (px % WIDTH) * f->dx + (px / WIDTH) * f->dy;   
-                Color appr;     
-               
-                gradient_stop* tab = (gradient_stop*)f->stops->data;
-                float target = (t - f->t_min) * 100.f / f->length;
-                if (target < 0.f) {
-                    appr = tab[0].color;
-                } else if (target > 100.f) {
-                    appr = tab[f->stops->count-1].color;
-                } else {
-                    int k = 0;
-                    while (tab[k+1].offset < target) ++k;
-                    float c = (target - tab[k].offset) / (tab[k+1].offset - tab[k].offset);
-                    appr = (Color){.L = tab[k].color.L * (1.f - c) + tab[k+1].color.L * c, 
-                                    .a = tab[k].color.a * (1.f - c) + tab[k+1].color.a * c,
-                                    .b = tab[k].color.b * (1.f - c) + tab[k+1].color.b * c};
-                
-                }
-                float err = color_dif_magnitude_squared(color_dif_between(appr, img->px_colors[px]));
-             //   printf("err: %f, ", err);
-                if (err < best_err) {
-                    best_err = err;
-                    best_nei = nei;
-                }
+                u32 seg = s->segID_of_px[nei];
+                heap_push(heap, &n, (Cand){approx_err(img, lf[seg], px), px, seg});
             }
         }
-        if (best_nei == NO_PX) { // no valid neighbour found
-            ++i;
-        } else {
-            u32 seg = s->segID_of_px[best_nei];
-            s->segID_of_px[px] = seg;
-            if (px < s->upper_px_of_segment[seg]) {
-                s->upper_px_of_segment[seg] = px;
-            }
-            vec_remove_by_index(discontinuities, i);
-        }
-        if (i == discontinuities->count) i = 0;
-      //  printf("px: (%d, %d), i: %d, count: %d, ", px % WIDTH, px / WIDTH, i, discontinuities->count);
     }
+
+    while (n > 0) {
+        Cand c = heap_pop(heap, &n);
+        if (s->segID_of_px[c.px] != DISCONTINUITY_PX) continue; // already assigned via a better candidate
+
+        s->segID_of_px[c.px] = c.seg;
+        if (c.px < s->upper_px_of_segment[c.seg]) s->upper_px_of_segment[c.seg] = c.px;
+
+        // c.px is now assigned: its still-unassigned neighbours get a new candidate
+        for (int d = TOP; d < ENUM_END; ++d) {
+            Pixel q;
+            if (PtoP_neighbour(c.px, &q, d) && s->segID_of_px[q] == DISCONTINUITY_PX) {
+                heap_push(heap, &n, (Cand){approx_err(img, lf[c.seg], q), q, c.seg});
+            }
+        }
+    }
+    free(heap);
 }
 
 r_string* create_path(bitmap_img* img, vec* contour) {
@@ -256,7 +292,7 @@ int main(int argc, char** argv) {
 
 
     start = clock();
-    merge_by_color_dif(&s, merging_threshold);
+    merge_by_color_dif(&s, merging_threshold, discontinuity_px);
     end = clock();
     ms = ((float)(end - start) / CLOCKS_PER_SEC) * 1000;
     printf("Fusion en %d régions: %fms\n", s.nb_segments, ms);
