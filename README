@@ -13,8 +13,9 @@ gcc -DNDEBUG -O3 main.c stb_image.o stb_image_write.o hash_table.o color_convers
 
 
 
-Exécuter:
+Commande pour exécuter:
 ./main nom_de_l_image_source nom_du_resultat_svg
 
-Exemple pour exécuter:
+Exemple d'exécution:
 ./main src/bird_grad.png generated/i
+Donner alpha, lambda et le taux de fusion: 1 20 5
