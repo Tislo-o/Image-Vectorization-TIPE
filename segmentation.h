@@ -209,9 +209,6 @@ void increment_nb_discontinuity(segmentation* s, Pixel px, Hash_table* discontin
     u32 minus = collect_segmentIDs(s, px, opp(d1), opp(d2));
     if (minus != DISCONTINUITY_PX && plus != DISCONTINUITY_PX && minus != plus) {
         segment_pair sp = plus < minus ? (segment_pair){plus, minus} : (segment_pair){minus, plus};
-        if (sp.u == 58 && sp.v == 67) {
-            printf("Culprit, px:(%d, %d), d1:%d, d2: %d\n", px%WIDTH, px/WIDTH, d1, d2);
-        }
         //printf("sp.u: %d, sp.v: %d\n", sp.u, sp.v);
         pair_discontinuity* disc = ht_get_val(discontinuities, &sp);
         if (disc == NULL) {
