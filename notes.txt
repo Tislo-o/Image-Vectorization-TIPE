@@ -1,4 +1,4 @@
-Les discontinuités ne sont pas sur des pixels, elles sont fondamentalement ENTRE les pixels
+Les discontinuités ne sont pas sur des pixels, elles sont fondamentalement ENTRE les pixels (remarque abandonnée)
 
 
 -Trouver un programme qui rasterize, calculer des différences et faire des test avec plusieurs paramètres
@@ -17,8 +17,3 @@ une procédure gloutone (qui marche très bien)
 
 Petite astuce, dans merge_by_color_dif(), on transforme toutes les régions trop petites(de taille inférieure à 10 pixels) en 
 pixels de discontinuité
-
-
-
-
-
